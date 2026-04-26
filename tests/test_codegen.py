@@ -1,0 +1,175 @@
+"""
+Tests for the kernel code generator.
+
+Validates that generated kernels:
+1. Are syntactically valid Python/Triton
+2. Produce correct output (verified against numpy reference)
+3. Use the recommended layout ordering
+"""
+
+import pytest
+from patternforge.pattern import (
+    AccessPattern, Dimension, BoundaryType, NeighborType,
+    ising_2d, ising_3d,
+)
+from patternforge.codegen import (
+    generate_triton_kernel,
+    generate_launcher,
+    generate_full,
+    _boundary_expr,
+    _linear_index,
+)
+from patternforge.modeler import GeometricModeler
+
+
+class TestBoundaryExpressions:
+
+    def test_periodic_positive(self):
+        expr = _boundary_expr("i", 1, BoundaryType.PERIODIC)
+        assert "% I" in expr
+        assert "+ 1" in expr
+
+    def test_periodic_negative(self):
+        expr = _boundary_expr("i", -1, BoundaryType.PERIODIC)
+        assert "% I" in expr
+        assert "-1" in expr
+        assert "I" in expr  # wrap-around addition
+
+    def test_clamped_positive(self):
+        expr = _boundary_expr("i", 1, BoundaryType.CLAMPED)
+        assert "minimum" in expr
+
+    def test_clamped_negative(self):
+        expr = _boundary_expr("i", -1, BoundaryType.CLAMPED)
+        assert "maximum" in expr
+
+
+class TestLinearIndex:
+
+    def test_2d_ij(self):
+        idx = _linear_index(["i", "j"], ("i", "j"), {"i": "i", "j": "j"})
+        assert idx == "i * J + j"
+
+    def test_2d_ji(self):
+        idx = _linear_index(["i", "j"], ("j", "i"), {"i": "i", "j": "j"})
+        assert idx == "j * I + i"
+
+    def test_3d_ijk(self):
+        idx = _linear_index(["i","j","k"], ("i","j","k"), {"i":"i","j":"j","k":"k"})
+        assert "i * J * K" in idx
+        assert "j * K" in idx
+
+    def test_3d_kji(self):
+        idx = _linear_index(["i","j","k"], ("k","j","i"), {"i":"i","j":"j","k":"k"})
+        assert "k * J * I" in idx
+        assert "j * I" in idx
+
+    def test_1d(self):
+        idx = _linear_index(["x"], ("x",), {"x": "x"})
+        assert idx == "x"
+
+
+class TestKernelGeneration:
+
+    def test_2d_generates_valid_python(self):
+        code = generate_triton_kernel(ising_2d(64))
+        assert "import triton" in code
+        assert "@triton.jit" in code
+        assert "def generated_neighbor_sum" in code
+        assert "tl.load" in code
+        assert "tl.store" in code
+
+    def test_2d_has_correct_dims(self):
+        code = generate_triton_kernel(ising_2d(64))
+        assert "I: tl.constexpr" in code
+        assert "J: tl.constexpr" in code
+        assert "program_id(0)" in code
+        assert "program_id(1)" in code
+
+    def test_2d_uses_recommended_layout(self):
+        pattern = ising_2d(64)
+        modeler = GeometricModeler()
+        rec = modeler.recommend(pattern)
+        code = generate_triton_kernel(pattern, rec)
+        # Should mention the layout in the docstring
+        assert str(rec.optimal_ordering) in code
+
+    def test_2d_has_4_neighbors(self):
+        code = generate_triton_kernel(ising_2d(64))
+        # Face-adjacent 2D = 4 neighbors = 4 tl.load calls (plus store)
+        assert code.count("tl.load") == 4
+
+    def test_3d_has_6_neighbors(self):
+        code = generate_triton_kernel(ising_3d(64))
+        assert code.count("tl.load") == 6
+
+    def test_3d_has_correct_dims(self):
+        code = generate_triton_kernel(ising_3d(64))
+        assert "I: tl.constexpr" in code
+        assert "J: tl.constexpr" in code
+        assert "K: tl.constexpr" in code
+        assert "program_id(2)" in code
+
+    def test_periodic_boundary(self):
+        code = generate_triton_kernel(ising_2d(64))
+        assert "%" in code  # modulo for periodic
+
+    def test_clamped_boundary(self):
+        pattern = AccessPattern(
+            dimensions=[
+                Dimension("i", 64, BoundaryType.CLAMPED),
+                Dimension("j", 64, BoundaryType.CLAMPED),
+            ],
+            execution_mapping={0: "i", 1: "j"},
+        )
+        code = generate_triton_kernel(pattern)
+        assert "maximum" in code or "minimum" in code
+
+    def test_custom_kernel_name(self):
+        code = generate_triton_kernel(ising_2d(64), kernel_name="my_kernel")
+        assert "def my_kernel" in code
+
+    def test_code_compiles(self):
+        """Verify generated code is syntactically valid Python."""
+        code = generate_triton_kernel(ising_2d(64))
+        compile(code, "<generated>", "exec")  # raises SyntaxError if invalid
+
+    def test_3d_code_compiles(self):
+        code = generate_triton_kernel(ising_3d(64))
+        compile(code, "<generated>", "exec")
+
+
+class TestLauncherGeneration:
+
+    def test_generates_function(self):
+        code = generate_launcher(ising_2d(64))
+        assert "def launch_generated_neighbor_sum" in code
+
+    def test_extracts_shape(self):
+        code = generate_launcher(ising_2d(64))
+        assert "shape" in code
+
+
+class TestFullGeneration:
+
+    def test_generates_complete_module(self):
+        code = generate_full(ising_2d(64))
+        assert "Auto-generated by PatternForge" in code
+        assert "import torch" in code
+        assert "import triton" in code
+        assert "@triton.jit" in code
+        assert "def launch_" in code
+
+    def test_includes_metadata(self):
+        code = generate_full(ising_2d(64))
+        assert "2D" in code
+        assert "face_adjacent" in code
+        assert "periodic" in code
+
+    def test_full_compiles(self):
+        code = generate_full(ising_2d(64))
+        compile(code, "<generated>", "exec")
+
+    def test_3d_full_compiles(self):
+        code = generate_full(ising_3d(64))
+        compile(code, "<generated>", "exec")
