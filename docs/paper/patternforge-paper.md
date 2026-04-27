@@ -8,7 +8,7 @@ April 2026
 
 ## Acknowledgments
 
-This work originates from doctoral research at the University of California, Irvine under the guidance of Prof. Michael Dillencourt and Prof. Lubomir Bic. Their mentorship in computational geometry, distributed systems, and compiler optimization shaped the thinking behind this work. The research was interrupted but never abandoned.
+This work originates from research at the University of California, Irvine under the guidance of Prof. Michael Dillencourt and Prof. Lubomir Bic. Their mentorship in computational geometry, distributed systems, and compiler optimization shaped the thinking behind this work. The research was interrupted but never abandoned.
 
 ---
 
